@@ -298,7 +298,7 @@ app.prepare().then(() => {
       if (typeof frame !== "string" || frame.length > 60000) return;
       const targetSocket = io.sockets.sockets.get(to);
       if (targetSocket && targetSocket.connected) {
-        targetSocket.volatile.emit("video_frame", { from: socket.id, frame });
+        targetSocket.emit("video_frame", { from: socket.id, frame });
       }
     });
 

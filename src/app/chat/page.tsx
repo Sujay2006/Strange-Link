@@ -18,11 +18,8 @@ const ICE_SERVERS: RTCConfiguration = {
   iceServers: [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" },
-    { urls: "stun:stun2.l.google.com:19302" },
-    { urls: "stun:stun3.l.google.com:19302" },
-    { urls: "stun:stun4.l.google.com:19302" },
   ],
-  iceCandidatePoolSize: 10,
+  iceCandidatePoolSize: 2,
 };
 
 interface ChatRoomContentProps {
@@ -253,7 +250,7 @@ function ChatRoomContent({
       relayCanvasRef.current = document.createElement("canvas");
     }
 
-    relaySendIntervalRef.current = setInterval(() => {
+    const sendFrame = () => {
       if (!isRoomActiveRef.current || isFakeSkipRef.current) return;
       if (typeof document !== "undefined" && document.hidden) return;
       if (currentPartnerIdRef.current !== partnerId) return;
@@ -262,7 +259,7 @@ function ChatRoomContent({
       const canvas = relayCanvasRef.current;
       if (!videoEl || !canvas || videoEl.readyState < 2 || videoEl.videoWidth === 0) return;
 
-      const targetWidth = 320;
+      const targetWidth = 240;
       const aspect = videoEl.videoHeight / videoEl.videoWidth || 0.75;
       const targetHeight = Math.max(120, Math.round(targetWidth * aspect));
       if (canvas.width !== targetWidth) canvas.width = targetWidth;
@@ -271,11 +268,15 @@ function ChatRoomContent({
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       ctx.drawImage(videoEl, 0, 0, targetWidth, targetHeight);
-      const frame = canvas.toDataURL("image/jpeg", 0.55);
+      const frame = canvas.toDataURL("image/jpeg", 0.45);
       if (frame.length <= 60000) {
-        getSocket().volatile.emit("video_frame", { to: partnerId, frame });
+        getSocket().emit("video_frame", { to: partnerId, frame });
       }
-    }, 140);
+    };
+
+    // Send first frame immediately, then stream at ~8 FPS
+    sendFrame();
+    relaySendIntervalRef.current = setInterval(sendFrame, 125);
   }, [chatMode, stopVideoRelaySender]);
 
   // Clean up peer connection
@@ -294,6 +295,7 @@ function ChatRoomContent({
       peerConnectionRef.current = null;
     }
     if (remoteVideoRef.current) {
+      remoteVideoRef.current.onloadeddata = null;
       remoteVideoRef.current.onplaying = null;
       remoteVideoRef.current.onresize = null;
       remoteVideoRef.current.srcObject = null;
@@ -457,6 +459,7 @@ function ChatRoomContent({
         if (remoteVideoRef.current.srcObject !== stream) {
           remoteVideoRef.current.srcObject = stream;
         }
+        remoteVideoRef.current.onloadeddata = markNativeVideoActive;
         remoteVideoRef.current.onplaying = markNativeVideoActive;
         remoteVideoRef.current.onresize = markNativeVideoActive;
         playRemoteVideo();
@@ -479,17 +482,24 @@ function ChatRoomContent({
 
     const triggerFallbackRelay = () => {
       if (!isRoomActiveRef.current || currentPartnerIdRef.current !== partnerId) return;
+      const videoEl = remoteVideoRef.current;
+      if (videoEl && videoEl.videoWidth > 0) {
+        markNativeVideoActive();
+        return;
+      }
       if (hasNativeRemoteVideoRef.current) return;
       getSocket().emit("request_video_relay", { to: partnerId });
     };
 
-    // If direct P2P video hasn't delivered frames within 4.5s, request pure Socket.IO video relay
-    fallbackCheckTimerRef.current = setTimeout(triggerFallbackRelay, 4500);
+    // If direct P2P video hasn't delivered frames within 2s, start Socket.IO video relay right away
+    fallbackCheckTimerRef.current = setTimeout(triggerFallbackRelay, 2000);
 
     pc.oniceconnectionstatechange = async () => {
       const state = pc.iceConnectionState;
       if (state === "connected" || state === "completed") {
         setStatusMessage("Connected with stranger");
+        playRemoteVideo();
+        markNativeVideoActive();
       } else if (state === "disconnected") {
         setStatusMessage("Video connection unstable...");
       } else if (state === "failed") {
