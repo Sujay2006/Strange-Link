@@ -23,18 +23,18 @@ const ICE_SERVERS: RTCConfiguration = {
   ],
 };
 
-function ChatRoomContent() {
+interface ChatRoomContentProps {
+  chatMode: "video" | "text";
+  nicknameParam: string;
+  interestsParam: string[];
+}
+
+function ChatRoomContent({
+  chatMode,
+  nicknameParam,
+  interestsParam,
+}: ChatRoomContentProps) {
   const router = useRouter();
-  const searchParams = useSearchParams();
-
-  const modeParam = (searchParams.get("mode") as "video" | "text") || "video";
-  const nicknameParam = searchParams.get("nickname") || "You";
-  const rawInterests = searchParams.get("interests") || "";
-  const interestsParam = useMemo(() => {
-    return rawInterests ? rawInterests.split(",").map((i) => i.trim()).filter(Boolean) : [];
-  }, [rawInterests]);
-
-  const [chatMode] = useState<"video" | "text">(modeParam);
   const [onlineCount, setOnlineCount] = useState<number>(1);
   const [status, setStatus] = useState<ConnectionStatus>("idle");
   const [statusMessage, setStatusMessage] = useState<string>("Connecting to server...");
@@ -101,6 +101,7 @@ function ChatRoomContent() {
   }, [cameraWarningCountdown, router]);
 
   const isMediaInitializedRef = useRef<boolean>(false);
+  const isRoomActiveRef = useRef<boolean>(false);
   const [isLocalStreamReady, setIsLocalStreamReady] = useState<boolean>(false);
 
   // Initialize Local Media Stream for Video Mode: Strictly requires camera permissions
@@ -118,6 +119,12 @@ function ChatRoomContent() {
           },
           audio: true,
         });
+
+        // If user already left or switched to text while permission prompt was open, stop tracks immediately
+        if (!isRoomActiveRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
 
         // Verify camera track exists
         const videoTracks = stream.getVideoTracks();
@@ -138,8 +145,10 @@ function ChatRoomContent() {
         throw new Error("getUserMedia not supported");
       }
     } catch {
-      // Trigger warning and countdown redirect if camera is not allowed
-      setCameraWarningCountdown(8);
+      if (isRoomActiveRef.current) {
+        // Trigger warning and countdown redirect if camera is not allowed
+        setCameraWarningCountdown(8);
+      }
     }
   }, [chatMode]);
 
@@ -485,11 +494,17 @@ function ChatRoomContent() {
     socket.on("partner_fake_skip", onPartnerFakeSkip);
     socket.on("stranger_disconnected", onStrangerDisconnected);
 
+    isRoomActiveRef.current = true;
+
     initLocalMediaRef.current().then(() => {
-      startMatchmakingRef.current();
+      if (isRoomActiveRef.current) {
+        startMatchmakingRef.current();
+      }
     });
 
     return () => {
+      isRoomActiveRef.current = false;
+
       socket.off("online_count", onOnlineCount);
       socket.off("searching", onSearching);
       socket.off("matched", onMatched);
@@ -501,6 +516,20 @@ function ChatRoomContent() {
 
       socket.emit("leave_chat");
       cleanupPeerConnectionRef.current();
+
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+        localStreamRef.current = null;
+      }
+      isMediaInitializedRef.current = false;
+      setIsLocalStreamReady(false);
+      setIsMobileChatOpen(false);
+      setIsSidebarCollapsed(false);
+      setIsMuted(false);
+      setIsFakeSkip(false);
+      setIsPartnerFakeSkip(false);
+      setCameraWarningCountdown(null);
+      setUnreadCount(0);
     };
   }, [chatMode]);
 
@@ -544,8 +573,8 @@ function ChatRoomContent() {
   };
 
   return (
-    <div className="flex flex-col h-screen overflow-hidden bg-dark-950 text-slate-100 font-sans">
-      {/* 1. Clean Header Bar: (Next, Disconnect, and Chat removed as requested) */}
+    <div className="flex flex-col h-dvh overflow-hidden bg-dark-950 text-slate-100 font-sans">
+      {/* 1. Clean Header Bar */}
       <ChatHeader
         chatMode={chatMode}
         onlineCount={onlineCount}
@@ -553,34 +582,84 @@ function ChatRoomContent() {
         statusMessage={statusMessage}
         soundEnabled={soundEnabled}
         toggleSound={toggleSound}
-        onHome={() => router.push("/")}
+        onHome={handleDisconnect}
       />
 
       {/* 2. Main Workspace Layout */}
-      <div className="flex-1 flex flex-col md:flex-row overflow-hidden relative">
+      <div className="flex-1 flex flex-col md:flex-row overflow-hidden relative min-h-0">
         {chatMode === "video" ? (
-          /* VIDEO CALLING 50/50 LAYOUT WITH ZOOM TOGGLES & DRAGGABLE CONTROLS BAR */
-          <VideoGrid
-            remoteVideoRef={remoteVideoRef}
-            localVideoRef={localVideoRef}
-            status={status}
-            partnerNickname={partnerNickname}
-            sharedInterests={sharedInterests}
-            interestsParam={interestsParam}
-            nicknameParam={nicknameParam}
-            isMuted={isMuted}
-            toggleMute={toggleMute}
-            isFakeSkip={isFakeSkip}
-            toggleFakeSkip={toggleFakeSkip}
-            isPartnerFakeSkip={isPartnerFakeSkip}
-            isChatActive={!isSidebarCollapsed || isMobileChatOpen}
-            unreadCount={unreadCount}
-            onToggleChat={handleToggleChat}
-            onNextStranger={startMatchmaking}
-            onDisconnect={handleDisconnect}
-            isMobileChatOpen={isMobileChatOpen}
-            isSidebarCollapsed={isSidebarCollapsed}
-            renderMobileChat={() => (
+          <>
+            {/* VIDEO CALLING 50/50 LAYOUT WITH ZOOM TOGGLES & DRAGGABLE CONTROLS BAR */}
+            <VideoGrid
+              remoteVideoRef={remoteVideoRef}
+              localVideoRef={localVideoRef}
+              status={status}
+              partnerNickname={partnerNickname}
+              sharedInterests={sharedInterests}
+              interestsParam={interestsParam}
+              nicknameParam={nicknameParam}
+              isMuted={isMuted}
+              toggleMute={toggleMute}
+              isFakeSkip={isFakeSkip}
+              toggleFakeSkip={toggleFakeSkip}
+              isPartnerFakeSkip={isPartnerFakeSkip}
+              isChatActive={!isSidebarCollapsed || isMobileChatOpen}
+              unreadCount={unreadCount}
+              onToggleChat={handleToggleChat}
+              onNextStranger={startMatchmaking}
+              onDisconnect={handleDisconnect}
+              isMobileChatOpen={isMobileChatOpen}
+              isSidebarCollapsed={isSidebarCollapsed}
+              renderMobileChat={() => (
+                <ChatPanel
+                  messages={messages}
+                  partnerNickname={partnerNickname}
+                  partnerTyping={partnerTyping}
+                  status={status}
+                  nicknameParam={nicknameParam}
+                  inputText={inputText}
+                  setInputText={setInputText}
+                  handleInputChange={handleInputChange}
+                  sendMessage={sendMessage}
+                  showEmojiPicker={showEmojiPicker}
+                  setShowEmojiPicker={setShowEmojiPicker}
+                  messagesEndRef={messagesEndRef}
+                  chatMode="video"
+                  isMobileDrawer={true}
+                  onCloseMobile={() => setIsMobileChatOpen(false)}
+                  onNextStranger={startMatchmaking}
+                />
+              )}
+            />
+
+            {/* 3. DESKTOP CHAT SIDEBAR (shown unless collapsed on desktop) */}
+            {!isSidebarCollapsed && (
+              <div className="hidden md:flex flex-1 md:w-[35%] h-full min-h-0">
+                <ChatPanel
+                  messages={messages}
+                  partnerNickname={partnerNickname}
+                  partnerTyping={partnerTyping}
+                  status={status}
+                  nicknameParam={nicknameParam}
+                  inputText={inputText}
+                  setInputText={setInputText}
+                  handleInputChange={handleInputChange}
+                  sendMessage={sendMessage}
+                  showEmojiPicker={showEmojiPicker}
+                  setShowEmojiPicker={setShowEmojiPicker}
+                  messagesEndRef={messagesEndRef}
+                  chatMode="video"
+                  isMobileDrawer={false}
+                  onCollapseDesktop={() => setIsSidebarCollapsed(true)}
+                />
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            {/* TEXT CHAT MODE VIEW (desktop info sidebar + always-visible chat workspace on mobile & desktop) */}
+            <TextModeView interestsParam={interestsParam} />
+            <div className="flex flex-1 h-full w-full min-h-0">
               <ChatPanel
                 messages={messages}
                 partnerNickname={partnerNickname}
@@ -594,37 +673,13 @@ function ChatRoomContent() {
                 showEmojiPicker={showEmojiPicker}
                 setShowEmojiPicker={setShowEmojiPicker}
                 messagesEndRef={messagesEndRef}
-                isMobileDrawer={true}
-                onCloseMobile={() => setIsMobileChatOpen(false)}
+                chatMode="text"
+                isMobileDrawer={false}
                 onNextStranger={startMatchmaking}
+                onDisconnect={handleDisconnect}
               />
-            )}
-          />
-        ) : (
-          /* TEXT CHAT MODE VIEW */
-          <TextModeView interestsParam={interestsParam} />
-        )}
-
-        {/* 3. DESKTOP CHAT SIDEBAR (shown unless collapsed on desktop) */}
-        {!isSidebarCollapsed && (
-          <div className="hidden md:flex flex-1 md:w-[35%] h-full">
-            <ChatPanel
-              messages={messages}
-              partnerNickname={partnerNickname}
-              partnerTyping={partnerTyping}
-              status={status}
-              nicknameParam={nicknameParam}
-              inputText={inputText}
-              setInputText={setInputText}
-              handleInputChange={handleInputChange}
-              sendMessage={sendMessage}
-              showEmojiPicker={showEmojiPicker}
-              setShowEmojiPicker={setShowEmojiPicker}
-              messagesEndRef={messagesEndRef}
-              isMobileDrawer={false}
-              onCollapseDesktop={() => setIsSidebarCollapsed(true)}
-            />
-          </div>
+            </div>
+          </>
         )}
       </div>
 
@@ -668,6 +723,32 @@ function ChatRoomContent() {
   );
 }
 
+function ChatRoomLoader() {
+  const searchParams = useSearchParams();
+
+  const modeParam: "video" | "text" =
+    searchParams.get("mode") === "text" ? "text" : "video";
+  const nicknameParam = searchParams.get("nickname") || "You";
+  const rawInterests = searchParams.get("interests") || "";
+  const interestsParam = useMemo(() => {
+    return rawInterests
+      ? rawInterests
+          .split(",")
+          .map((i) => i.trim())
+          .filter(Boolean)
+      : [];
+  }, [rawInterests]);
+
+  return (
+    <ChatRoomContent
+      key={`${modeParam}|${nicknameParam}|${rawInterests}`}
+      chatMode={modeParam}
+      nicknameParam={nicknameParam}
+      interestsParam={interestsParam}
+    />
+  );
+}
+
 export default function ChatPage() {
   return (
     <Suspense
@@ -678,7 +759,7 @@ export default function ChatPage() {
         </div>
       }
     >
-      <ChatRoomContent />
+      <ChatRoomLoader />
     </Suspense>
   );
 }

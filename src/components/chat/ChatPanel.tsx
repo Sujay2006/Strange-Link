@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { MessageSquare, Video, X, PanelRightClose, Sparkles, Smile, Send } from "lucide-react";
+import { MessageSquare, Video, X, PanelRightClose, Sparkles, Smile, Send, RefreshCw, PhoneOff } from "lucide-react";
 import { ChatMessage, ConnectionStatus } from "@/lib/types";
 
 const ICEBREAKERS = [
@@ -27,10 +27,12 @@ interface ChatPanelProps {
   showEmojiPicker: boolean;
   setShowEmojiPicker: (show: boolean) => void;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
+  chatMode?: "video" | "text";
   isMobileDrawer?: boolean;
   onCloseMobile?: () => void;
   onCollapseDesktop?: () => void;
   onNextStranger?: () => void;
+  onDisconnect?: () => void;
 }
 
 export const ChatPanel: React.FC<ChatPanelProps> = ({
@@ -45,10 +47,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   showEmojiPicker,
   setShowEmojiPicker,
   messagesEndRef,
+  chatMode = "video",
   isMobileDrawer = false,
   onCloseMobile,
   onCollapseDesktop,
   onNextStranger,
+  onDisconnect,
 }) => {
   return (
     <div className="flex flex-col h-full w-full overflow-hidden bg-dark-900 border-l border-white/5">
@@ -72,6 +76,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-purple-600 hover:brightness-110 shadow-sm"
                 title="Skip to Next Stranger (ESC)"
               >
+                <RefreshCw size={12} />
                 <span>Next</span>
               </button>
             )}
@@ -84,6 +89,30 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               <span>Video</span>
               <X size={13} />
             </button>
+          </div>
+        ) : chatMode === "text" ? (
+          <div className="flex items-center gap-1.5">
+            {onNextStranger && (
+              <button
+                onClick={onNextStranger}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-purple-600 hover:brightness-110 shadow-sm transition-all active:scale-95"
+                title="Skip to Next Stranger (ESC)"
+              >
+                <RefreshCw size={12} />
+                <span>Next</span>
+              </button>
+            )}
+            {onDisconnect && (
+              <button
+                onClick={onDisconnect}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold text-rose-300 bg-rose-500/15 border border-rose-500/30 hover:bg-rose-500/25 hover:text-white transition-all active:scale-95"
+                title="End Chat and return to home page"
+              >
+                <PhoneOff size={12} />
+                <span className="hidden sm:inline">End Call</span>
+                <span className="sm:hidden">End</span>
+              </button>
+            )}
           </div>
         ) : (
           <button

@@ -2,7 +2,6 @@
 
 import React from "react";
 import { 
-  Home, 
   Video, 
   MessageSquare, 
   RefreshCw, 
@@ -35,14 +34,6 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
     <header className="sticky top-0 z-40 flex items-center justify-between px-3.5 py-2.5 bg-dark-950/95 backdrop-blur-md border-b border-white/10 gap-2.5">
       {/* Brand & Mode */}
       <div className="flex items-center gap-2.5">
-        <button
-          onClick={onHome}
-          className="p-1.5 rounded-lg bg-white/5 border border-white/10 text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
-          title="Return to Home"
-        >
-          <Home size={17} />
-        </button>
-
         <StrangeLinkLogo size="sm" onClick={onHome} />
 
         <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-white/5 border border-white/10 text-slate-300 capitalize">
