@@ -35,6 +35,8 @@ interface VideoGridProps {
   isSidebarCollapsed: boolean;
   isRemoteAudioBlocked?: boolean;
   onUnmuteRemote?: () => void;
+  remoteFallbackFrame?: string | null;
+  hasNativeRemoteVideo?: boolean;
 }
 
 export const VideoGrid: React.FC<VideoGridProps> = ({
@@ -60,6 +62,8 @@ export const VideoGrid: React.FC<VideoGridProps> = ({
   isSidebarCollapsed,
   isRemoteAudioBlocked = false,
   onUnmuteRemote,
+  remoteFallbackFrame = null,
+  hasNativeRemoteVideo = false,
 }) => {
   // Zoom mode: "50_50" (default split), "stranger" (full stranger + corner user), "user" (full user + corner stranger)
   const [zoomView, setZoomView] = useState<"50_50" | "stranger" | "user">("50_50");
@@ -100,11 +104,21 @@ export const VideoGrid: React.FC<VideoGridProps> = ({
           autoPlay
           playsInline
           className={`w-full h-full object-contain bg-[#080b12] transition-opacity duration-200 ${
-            status === "connected" && !isPartnerFakeSkip
+            status === "connected" && !isPartnerFakeSkip && (hasNativeRemoteVideo || !remoteFallbackFrame)
               ? "opacity-100 relative z-0"
               : "opacity-0 absolute inset-0 pointer-events-none"
           }`}
         />
+
+        {/* Pure Socket.IO Video Relay Fallback (when NAT/firewall blocks direct WebRTC UDP) */}
+        {status === "connected" && !isPartnerFakeSkip && !hasNativeRemoteVideo && remoteFallbackFrame && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={remoteFallbackFrame}
+            alt="Stranger video"
+            className="w-full h-full object-contain bg-[#080b12] relative z-0"
+          />
+        )}
 
         {/* Autoplay Audio Unblock Pill (shown only if browser blocked unmuted autoplay) */}
         {isRemoteAudioBlocked && status === "connected" && !isPartnerFakeSkip && (
@@ -227,15 +241,17 @@ export const VideoGrid: React.FC<VideoGridProps> = ({
       >
         {isMobileChatOpen && (
           /* ON MOBILE: CHAT REPLACES USER'S VIDEO IN LOWER 50% */
-          <div className="w-full h-full flex flex-col overflow-hidden">
+          <div className="w-full h-full flex flex-col overflow-hidden relative z-10">
             {renderMobileChat()}
           </div>
         )}
 
-        {/* USER LOCAL VIDEO - keep mounted while mobile chat is open so stream stays attached */}
+        {/* USER LOCAL VIDEO - keep mounted and decoding while mobile chat is open */}
         <div
-          className={`w-full h-full relative items-center justify-center bg-[#05070c] overflow-hidden ${
-            isMobileChatOpen ? "hidden" : "flex"
+          className={`w-full h-full flex items-center justify-center bg-[#05070c] overflow-hidden ${
+            isMobileChatOpen
+              ? "opacity-0 pointer-events-none absolute inset-0 z-0"
+              : "relative"
           }`}
         >
           <video

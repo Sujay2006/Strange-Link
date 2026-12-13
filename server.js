@@ -11,61 +11,6 @@ const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
 
 app.prepare().then(() => {
-  let cachedMeteredIce = null;
-  let cachedMeteredAt = 0;
-
-  async function buildIceServers() {
-    const iceServers = [
-      { urls: "stun:stun.l.google.com:19302" },
-      { urls: "stun:stun1.l.google.com:19302" },
-      { urls: "stun:stun2.l.google.com:19302" },
-      { urls: "stun:stun.cloudflare.com:3478" }
-    ];
-
-    // Option 1: Static TURN config via env vars
-    const rawTurnUrls = process.env.TURN_URLS || process.env.TURN_URL || "";
-    const turnUrls = rawTurnUrls
-      .split(",")
-      .map((u) => u.trim())
-      .filter(Boolean);
-
-    if (turnUrls.length > 0) {
-      iceServers.push({
-        urls: turnUrls.length === 1 ? turnUrls[0] : turnUrls,
-        ...(process.env.TURN_USERNAME ? { username: process.env.TURN_USERNAME } : {}),
-        ...(process.env.TURN_CREDENTIAL ? { credential: process.env.TURN_CREDENTIAL } : {})
-      });
-    }
-
-    // Option 2: Metered.ca dynamic TURN API (free 20GB/mo Open Relay)
-    const meteredDomain = process.env.METERED_DOMAIN;
-    const meteredApiKey = process.env.METERED_API_KEY;
-    if (meteredDomain && meteredApiKey) {
-      const now = Date.now();
-      if (cachedMeteredIce && now - cachedMeteredAt < 5 * 60 * 1000) {
-        iceServers.push(...cachedMeteredIce);
-      } else {
-        try {
-          const resp = await fetch(
-            `https://${meteredDomain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredApiKey)}`
-          );
-          if (resp.ok) {
-            const list = await resp.json();
-            if (Array.isArray(list) && list.length > 0) {
-              cachedMeteredIce = list;
-              cachedMeteredAt = now;
-              iceServers.push(...list);
-            }
-          }
-        } catch (err) {
-          console.error("Failed to fetch Metered TURN credentials:", err);
-        }
-      }
-    }
-
-    return iceServers;
-  }
-
   function sanitizeNickname(name) {
     if (typeof name !== "string") return "Stranger";
     const trimmed = name.trim();
@@ -76,16 +21,6 @@ app.prepare().then(() => {
   const server = createServer(async (req, res) => {
     try {
       const parsedUrl = parse(req.url, true);
-
-      if (parsedUrl.pathname === "/api/ice-config") {
-        const iceServers = await buildIceServers();
-        res.statusCode = 200;
-        res.setHeader("Content-Type", "application/json");
-        res.setHeader("Cache-Control", "no-store");
-        res.end(JSON.stringify({ iceServers }));
-        return;
-      }
-
       await handle(req, res, parsedUrl);
     } catch (err) {
       console.error("Error occurred handling", req.url, err);
@@ -172,7 +107,7 @@ app.prepare().then(() => {
     // Search for other live waiting users with same chat mode
     for (const [candidateId, candidate] of waitingUsers.entries()) {
       if (candidateId === socketId) continue;
-      if (!isSocketAlive(candidateId)) {
+      if (!isSocketAlive(candidateId) || userRooms.has(candidateId)) {
         waitingUsers.delete(candidateId);
         continue;
       }
@@ -335,6 +270,35 @@ app.prepare().then(() => {
             reason: "Stranger has disconnected."
           });
         }
+      }
+    });
+
+    // Socket.IO Video Relay Fallback (used automatically when direct WebRTC P2P is blocked by NAT/firewall)
+    socket.on("request_video_relay", ({ to }) => {
+      const roomInfo = userRooms.get(socket.id);
+      if (!roomInfo || roomInfo.partnerId !== to) return;
+      const targetSocket = io.sockets.sockets.get(to);
+      if (targetSocket && targetSocket.connected) {
+        targetSocket.emit("partner_needs_video_relay", { from: socket.id });
+      }
+    });
+
+    socket.on("stop_video_relay", ({ to }) => {
+      const roomInfo = userRooms.get(socket.id);
+      if (!roomInfo || roomInfo.partnerId !== to) return;
+      const targetSocket = io.sockets.sockets.get(to);
+      if (targetSocket && targetSocket.connected) {
+        targetSocket.emit("partner_stop_video_relay", { from: socket.id });
+      }
+    });
+
+    socket.on("video_frame", ({ to, frame }) => {
+      const roomInfo = userRooms.get(socket.id);
+      if (!roomInfo || roomInfo.partnerId !== to) return;
+      if (typeof frame !== "string" || frame.length > 60000) return;
+      const targetSocket = io.sockets.sockets.get(to);
+      if (targetSocket && targetSocket.connected) {
+        targetSocket.volatile.emit("video_frame", { from: socket.id, frame });
       }
     });
 
