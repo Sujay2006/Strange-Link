@@ -6,7 +6,8 @@ import {
   Maximize2, 
   Rows2, 
   Ghost,
-  Repeat 
+  Repeat,
+  VolumeX
 } from "lucide-react";
 import { ConnectionStatus } from "@/lib/types";
 import { ControlsBar } from "./ControlsBar";
@@ -32,6 +33,8 @@ interface VideoGridProps {
   isMobileChatOpen: boolean;
   renderMobileChat: () => React.ReactNode;
   isSidebarCollapsed: boolean;
+  isRemoteAudioBlocked?: boolean;
+  onUnmuteRemote?: () => void;
 }
 
 export const VideoGrid: React.FC<VideoGridProps> = ({
@@ -55,6 +58,8 @@ export const VideoGrid: React.FC<VideoGridProps> = ({
   isMobileChatOpen,
   renderMobileChat,
   isSidebarCollapsed,
+  isRemoteAudioBlocked = false,
+  onUnmuteRemote,
 }) => {
   // Zoom mode: "50_50" (default split), "stranger" (full stranger + corner user), "user" (full user + corner stranger)
   const [zoomView, setZoomView] = useState<"50_50" | "stranger" | "user">("50_50");
@@ -94,12 +99,26 @@ export const VideoGrid: React.FC<VideoGridProps> = ({
           ref={remoteVideoRef}
           autoPlay
           playsInline
-          className="w-full h-full object-contain bg-[#080b12]"
-          style={{
-            display:
-              status === "connected" && !isPartnerFakeSkip ? "block" : "none",
-          }}
+          className={`w-full h-full object-contain bg-[#080b12] transition-opacity duration-200 ${
+            status === "connected" && !isPartnerFakeSkip
+              ? "opacity-100 relative z-0"
+              : "opacity-0 absolute inset-0 pointer-events-none"
+          }`}
         />
+
+        {/* Autoplay Audio Unblock Pill (shown only if browser blocked unmuted autoplay) */}
+        {isRemoteAudioBlocked && status === "connected" && !isPartnerFakeSkip && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onUnmuteRemote?.();
+            }}
+            className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold shadow-lg z-20 animate-pulse"
+          >
+            <VolumeX size={14} />
+            <span>Tap to Unmute</span>
+          </button>
+        )}
 
         {/* Searching Status Overlay (Radar Scanner) OR Partner Fake Skip */}
         {(status !== "connected" || isPartnerFakeSkip) && (

@@ -11,7 +11,10 @@ const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
 
 app.prepare().then(() => {
-  function buildIceServers() {
+  let cachedMeteredIce = null;
+  let cachedMeteredAt = 0;
+
+  async function buildIceServers() {
     const iceServers = [
       { urls: "stun:stun.l.google.com:19302" },
       { urls: "stun:stun1.l.google.com:19302" },
@@ -19,6 +22,7 @@ app.prepare().then(() => {
       { urls: "stun:stun.cloudflare.com:3478" }
     ];
 
+    // Option 1: Static TURN config via env vars
     const rawTurnUrls = process.env.TURN_URLS || process.env.TURN_URL || "";
     const turnUrls = rawTurnUrls
       .split(",")
@@ -31,6 +35,32 @@ app.prepare().then(() => {
         ...(process.env.TURN_USERNAME ? { username: process.env.TURN_USERNAME } : {}),
         ...(process.env.TURN_CREDENTIAL ? { credential: process.env.TURN_CREDENTIAL } : {})
       });
+    }
+
+    // Option 2: Metered.ca dynamic TURN API (free 20GB/mo Open Relay)
+    const meteredDomain = process.env.METERED_DOMAIN;
+    const meteredApiKey = process.env.METERED_API_KEY;
+    if (meteredDomain && meteredApiKey) {
+      const now = Date.now();
+      if (cachedMeteredIce && now - cachedMeteredAt < 5 * 60 * 1000) {
+        iceServers.push(...cachedMeteredIce);
+      } else {
+        try {
+          const resp = await fetch(
+            `https://${meteredDomain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredApiKey)}`
+          );
+          if (resp.ok) {
+            const list = await resp.json();
+            if (Array.isArray(list) && list.length > 0) {
+              cachedMeteredIce = list;
+              cachedMeteredAt = now;
+              iceServers.push(...list);
+            }
+          }
+        } catch (err) {
+          console.error("Failed to fetch Metered TURN credentials:", err);
+        }
+      }
     }
 
     return iceServers;
@@ -48,10 +78,11 @@ app.prepare().then(() => {
       const parsedUrl = parse(req.url, true);
 
       if (parsedUrl.pathname === "/api/ice-config") {
+        const iceServers = await buildIceServers();
         res.statusCode = 200;
         res.setHeader("Content-Type", "application/json");
         res.setHeader("Cache-Control", "no-store");
-        res.end(JSON.stringify({ iceServers: buildIceServers() }));
+        res.end(JSON.stringify({ iceServers }));
         return;
       }
 
@@ -68,7 +99,9 @@ app.prepare().then(() => {
       origin: "*",
       methods: ["GET", "POST"]
     },
-    transports: ["websocket", "polling"]
+    transports: ["websocket", "polling"],
+    pingInterval: 10000,
+    pingTimeout: 8000
   });
 
   // State
@@ -85,16 +118,64 @@ app.prepare().then(() => {
     });
   }
 
+  function isSocketAlive(socketId) {
+    const s = io.sockets.sockets.get(socketId);
+    return !!(s && s.connected);
+  }
+
+  function pruneStaleClients() {
+    let changed = false;
+    for (const [waitingId] of waitingUsers.entries()) {
+      if (!isSocketAlive(waitingId)) {
+        waitingUsers.delete(waitingId);
+        changed = true;
+      }
+    }
+    for (const [userId, roomInfo] of userRooms.entries()) {
+      if (!isSocketAlive(userId)) {
+        userRooms.delete(userId);
+        changed = true;
+        if (roomInfo.partnerId) {
+          const partnerRoom = userRooms.get(roomInfo.partnerId);
+          if (partnerRoom && partnerRoom.roomId === roomInfo.roomId) {
+            userRooms.delete(roomInfo.partnerId);
+            const partnerSocket = io.sockets.sockets.get(roomInfo.partnerId);
+            if (partnerSocket) {
+              partnerSocket.leave(roomInfo.roomId);
+              if (partnerSocket.connected) {
+                partnerSocket.emit("stranger_disconnected", {
+                  reason: "Stranger has disconnected."
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+    if (changed) {
+      broadcastOnlineCount();
+    }
+  }
+
+  setInterval(pruneStaleClients, 15000);
+
   function tryMatchUser(socketId) {
     const currentUser = waitingUsers.get(socketId);
-    if (!currentUser) return;
+    if (!currentUser || !isSocketAlive(socketId)) {
+      waitingUsers.delete(socketId);
+      return;
+    }
 
     let bestMatch = null;
     let sharedInterests = [];
 
-    // Search for other real waiting users with same chat mode
+    // Search for other live waiting users with same chat mode
     for (const [candidateId, candidate] of waitingUsers.entries()) {
       if (candidateId === socketId) continue;
+      if (!isSocketAlive(candidateId)) {
+        waitingUsers.delete(candidateId);
+        continue;
+      }
       if (candidate.mode !== currentUser.mode) continue;
 
       // Check if both users share interests
@@ -163,10 +244,14 @@ app.prepare().then(() => {
         const partnerRoom = userRooms.get(partnerId);
         if (partnerRoom && partnerRoom.roomId === roomId) {
           userRooms.delete(partnerId);
-          if (notifyPartner) {
-            io.to(partnerId).emit("stranger_disconnected", {
-              reason: "Stranger has disconnected."
-            });
+          const partnerSocket = io.sockets.sockets.get(partnerId);
+          if (partnerSocket) {
+            partnerSocket.leave(roomId);
+            if (notifyPartner && partnerSocket.connected) {
+              partnerSocket.emit("stranger_disconnected", {
+                reason: "Stranger has disconnected."
+              });
+            }
           }
         }
       }
@@ -234,11 +319,22 @@ app.prepare().then(() => {
 
     // WebRTC Signaling Relay
     socket.on("signal", ({ to, signalData }) => {
-      if (to) {
-        io.to(to).emit("signal", {
+      if (!to) return;
+      const targetSocket = io.sockets.sockets.get(to);
+      if (targetSocket && targetSocket.connected) {
+        targetSocket.emit("signal", {
           from: socket.id,
           signalData
         });
+      } else {
+        // Partner socket is gone — clean up dead room and notify caller so they re-match
+        const roomInfo = userRooms.get(socket.id);
+        if (roomInfo && roomInfo.partnerId === to) {
+          handleLeaveRoom(socket, false);
+          socket.emit("stranger_disconnected", {
+            reason: "Stranger has disconnected."
+          });
+        }
       }
     });
 
@@ -279,6 +375,10 @@ app.prepare().then(() => {
           isFake: !!isFake
         });
       }
+    });
+
+    socket.on("disconnecting", () => {
+      handleLeaveRoom(socket, true);
     });
 
     socket.on("disconnect", () => {

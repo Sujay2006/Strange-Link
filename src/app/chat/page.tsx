@@ -55,9 +55,10 @@ function ChatRoomContent({
   const [isFakeSkip, setIsFakeSkip] = useState<boolean>(false);
   const [isPartnerFakeSkip, setIsPartnerFakeSkip] = useState<boolean>(false);
 
-  // Camera enforcement states
+  // Camera enforcement & remote autoplay states
   const [cameraWarningCountdown, setCameraWarningCountdown] = useState<number | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState<boolean>(false);
+  const [isRemoteAudioBlocked, setIsRemoteAudioBlocked] = useState<boolean>(false);
 
   // Refs
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -66,7 +67,9 @@ function ChatRoomContent({
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const pendingOfferRef = useRef<{ from: string; offer: RTCSessionDescriptionInit } | null>(null);
   const iceConfigRef = useRef<RTCConfiguration>(DEFAULT_ICE_SERVERS);
+  const wasSocketDisconnectedRef = useRef<boolean>(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const currentRoomIdRef = useRef<string | null>(null);
@@ -108,9 +111,9 @@ function ChatRoomContent({
   const [isLocalStreamReady, setIsLocalStreamReady] = useState<boolean>(false);
 
   // Initialize Local Media Stream for Video Mode: Strictly requires camera permissions
-  const initLocalMedia = useCallback(async () => {
-    if (chatMode !== "video") return;
-    if (isMediaInitializedRef.current && localStreamRef.current) return;
+  const initLocalMedia = useCallback(async (): Promise<boolean> => {
+    if (chatMode !== "video") return true;
+    if (isMediaInitializedRef.current && localStreamRef.current) return true;
 
     try {
       if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
@@ -126,7 +129,7 @@ function ChatRoomContent({
         // If user already left or switched to text while permission prompt was open, stop tracks immediately
         if (!isRoomActiveRef.current) {
           stream.getTracks().forEach((t) => t.stop());
-          return;
+          return false;
         }
 
         // Verify camera track exists
@@ -144,6 +147,7 @@ function ChatRoomContent({
           localVideoRef.current.srcObject = stream;
           localVideoRef.current.play().catch(() => {});
         }
+        return true;
       } else {
         throw new Error("getUserMedia not supported");
       }
@@ -152,8 +156,35 @@ function ChatRoomContent({
         // Trigger warning and countdown redirect if camera is not allowed
         setCameraWarningCountdown(8);
       }
+      return false;
     }
   }, [chatMode]);
+
+  // Attempt to play remote video; fall back to muted playback if browser autoplay policy blocks sound
+  const playRemoteVideo = useCallback(async () => {
+    const videoEl = remoteVideoRef.current;
+    if (!videoEl || !videoEl.srcObject) return;
+    try {
+      await videoEl.play();
+      setIsRemoteAudioBlocked(false);
+    } catch {
+      videoEl.muted = true;
+      setIsRemoteAudioBlocked(true);
+      try {
+        await videoEl.play();
+      } catch {
+        // Ignore secondary play errors
+      }
+    }
+  }, []);
+
+  const handleUnmuteRemote = useCallback(() => {
+    const videoEl = remoteVideoRef.current;
+    if (!videoEl) return;
+    videoEl.muted = false;
+    videoEl.play().catch(() => {});
+    setIsRemoteAudioBlocked(false);
+  }, []);
 
   // Re-attach and resume local video when returning from mobile chat drawer
   useEffect(() => {
@@ -168,6 +199,21 @@ function ChatRoomContent({
     }
   }, [chatMode, isMobileChatOpen, isLocalStreamReady]);
 
+  // Ensure remote video plays once connected & visible
+  useEffect(() => {
+    if (chatMode !== "video" || status !== "connected" || isPartnerFakeSkip) return;
+    const videoEl = remoteVideoRef.current;
+    if (!videoEl || !videoEl.srcObject) return;
+    videoEl
+      .play()
+      .then(() => setIsRemoteAudioBlocked(false))
+      .catch(() => {
+        videoEl.muted = true;
+        setIsRemoteAudioBlocked(true);
+        videoEl.play().catch(() => {});
+      });
+  }, [chatMode, status, isPartnerFakeSkip]);
+
   // Clean up peer connection
   const cleanupPeerConnection = useCallback(() => {
     if (peerConnectionRef.current) {
@@ -179,9 +225,12 @@ function ChatRoomContent({
     }
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = null;
+      remoteVideoRef.current.muted = false;
     }
+    setIsRemoteAudioBlocked(false);
     remoteStreamRef.current = null;
     pendingCandidatesRef.current = [];
+    pendingOfferRef.current = null;
     currentRoomIdRef.current = null;
     currentPartnerIdRef.current = null;
   }, []);
@@ -316,7 +365,7 @@ function ChatRoomContent({
         if (remoteVideoRef.current.srcObject !== stream) {
           remoteVideoRef.current.srcObject = stream;
         }
-        remoteVideoRef.current.play().catch(() => {});
+        playRemoteVideo();
       }
     };
 
@@ -375,8 +424,28 @@ function ChatRoomContent({
       } catch (err) {
         console.error("Failed to create offer:", err);
       }
+    } else if (pendingOfferRef.current && pendingOfferRef.current.from === partnerId) {
+      const queued = pendingOfferRef.current;
+      pendingOfferRef.current = null;
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(queued.offer));
+        while (pendingCandidatesRef.current.length > 0) {
+          const cand = pendingCandidatesRef.current.shift();
+          if (cand) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand));
+          }
+        }
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        getSocket().emit("signal", {
+          to: queued.from,
+          signalData: { type: "answer", answer },
+        });
+      } catch (err) {
+        console.error("Failed processing queued offer:", err);
+      }
     }
-  }, [chatMode, cleanupPeerConnection]);
+  }, [chatMode, cleanupPeerConnection, playRemoteVideo]);
 
   // Keep stable refs to avoid stale closures in socket handlers
   const setupWebRTCRef = useRef(setupWebRTC);
@@ -462,7 +531,14 @@ function ChatRoomContent({
 
     const onSignal = async ({ from, signalData }: { from: string; signalData: { type: string; offer?: RTCSessionDescriptionInit; answer?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit } }) => {
       const pc = peerConnectionRef.current;
-      if (!pc) return;
+      if (!pc) {
+        if (signalData.type === "offer" && signalData.offer) {
+          pendingOfferRef.current = { from, offer: signalData.offer };
+        } else if (signalData.type === "candidate" && signalData.candidate) {
+          pendingCandidatesRef.current.push(signalData.candidate);
+        }
+        return;
+      }
 
       try {
         if (signalData.type === "offer" && signalData.offer) {
@@ -546,6 +622,23 @@ function ChatRoomContent({
       startMatchmakingRef.current();
     };
 
+    const onSocketDisconnect = () => {
+      wasSocketDisconnectedRef.current = true;
+      setStatus("searching");
+      setStatusMessage("Reconnecting to server...");
+    };
+
+    const onSocketConnect = () => {
+      if (wasSocketDisconnectedRef.current && isRoomActiveRef.current) {
+        wasSocketDisconnectedRef.current = false;
+        if (chatMode === "text" || localStreamRef.current) {
+          startMatchmakingRef.current();
+        }
+      }
+    };
+
+    socket.on("disconnect", onSocketDisconnect);
+    socket.on("connect", onSocketConnect);
     socket.on("online_count", onOnlineCount);
     socket.on("searching", onSearching);
     socket.on("matched", onMatched);
@@ -574,8 +667,8 @@ function ChatRoomContent({
       }
     };
 
-    Promise.all([loadIceConfig(), initLocalMediaRef.current()]).then(() => {
-      if (isRoomActiveRef.current) {
+    Promise.all([loadIceConfig(), initLocalMediaRef.current()]).then(([, mediaReady]) => {
+      if (isRoomActiveRef.current && (chatMode === "text" || mediaReady)) {
         startMatchmakingRef.current();
       }
     });
@@ -583,6 +676,8 @@ function ChatRoomContent({
     return () => {
       isRoomActiveRef.current = false;
 
+      socket.off("disconnect", onSocketDisconnect);
+      socket.off("connect", onSocketConnect);
       socket.off("online_count", onOnlineCount);
       socket.off("searching", onSearching);
       socket.off("matched", onMatched);
@@ -688,6 +783,8 @@ function ChatRoomContent({
               onDisconnect={handleDisconnect}
               isMobileChatOpen={isMobileChatOpen}
               isSidebarCollapsed={isSidebarCollapsed}
+              isRemoteAudioBlocked={isRemoteAudioBlocked}
+              onUnmuteRemote={handleUnmuteRemote}
               renderMobileChat={() => (
                 <ChatPanel
                   messages={messages}
@@ -779,9 +876,12 @@ function ChatRoomContent({
             </div>
             <div className="flex flex-col sm:flex-row gap-3">
               <button
-                onClick={() => {
+                onClick={async () => {
                   isMediaInitializedRef.current = false;
-                  initLocalMedia();
+                  const ready = await initLocalMedia();
+                  if (ready && isRoomActiveRef.current) {
+                    startMatchmaking();
+                  }
                 }}
                 className="flex-1 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-bold text-sm transition-all"
               >

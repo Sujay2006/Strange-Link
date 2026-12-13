@@ -7,8 +7,10 @@ export function getSocket(): Socket {
     socketInstance = io(typeof window !== "undefined" ? window.location.origin : "", {
       autoConnect: true,
       transports: ["websocket", "polling"],
-      reconnectionAttempts: 10,
-      reconnectionDelay: 1000
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000
     });
   }
   return socketInstance;
