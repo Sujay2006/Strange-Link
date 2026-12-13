@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <defs>
+    <linearGradient id="sl-bg" x1="0" y1="0" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d1526" />
+      <stop offset="100%" stop-color="#14102b" />
+    </linearGradient>
+    <linearGradient id="sl-border" x1="2" y1="2" x2="46" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#a855f7" stop-opacity="0.7" />
+    </linearGradient>
+    <linearGradient id="sl-cyan" x1="9" y1="12" x2="29" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67e8f9" />
+      <stop offset="100%" stop-color="#06b6d4" />
+    </linearGradient>
+    <linearGradient id="sl-purple" x1="19" y1="18" x2="39" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818cf8" />
+      <stop offset="100%" stop-color="#c084fc" />
+    </linearGradient>
+  </defs>
+
+  <rect x="2" y="2" width="44" height="44" rx="13" fill="url(#sl-bg)" stroke="url(#sl-border)" stroke-width="2" />
+
+  <!-- Left/Top Link -->
+  <rect
+    x="9.5"
+    y="15.5"
+    width="20"
+    height="12"
+    rx="6"
+    transform="rotate(-35 19.5 21.5)"
+    stroke="url(#sl-cyan)"
+    stroke-width="3.6"
+    stroke-linecap="round"
+  />
+
+  <!-- Right/Bottom Link -->
+  <rect
+    x="18.5"
+    y="20.5"
+    width="20"
+    height="12"
+    rx="6"
+    transform="rotate(-35 28.5 26.5)"
+    stroke="url(#sl-purple)"
+    stroke-width="3.6"
+    stroke-linecap="round"
+  />
+
+  <!-- Connection Spark & Nodes -->
+  <circle cx="24" cy="24" r="2.6" fill="#ffffff" />
+  <circle cx="13" cy="14" r="2" fill="#22d3ee" />
+  <circle cx="35" cy="34" r="2" fill="#c084fc" />
+</svg>
