@@ -349,6 +349,7 @@ export const VideoGrid: React.FC<VideoGridProps> = ({
         unreadCount={unreadCount}
         onNextStranger={onNextStranger}
         onDisconnect={onDisconnect}
+        isMobileChatOpen={isMobileChatOpen}
       />
     </div>
   );
