@@ -60,6 +60,11 @@ function ChatRoomContent({
   const [isRemoteAudioBlocked, setIsRemoteAudioBlocked] = useState<boolean>(false);
   const [hasNativeRemoteVideo, setHasNativeRemoteVideo] = useState<boolean>(false);
   const [remoteFallbackFrame, setRemoteFallbackFrame] = useState<string | null>(null);
+  const [floatingMessage, setFloatingMessage] = useState<{
+    id: string;
+    senderName: string;
+    text: string;
+  } | null>(null);
 
   // Refs
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -81,6 +86,10 @@ function ChatRoomContent({
   const sendAudioProcessorRef = useRef<ScriptProcessorNode | null>(null);
   const recvAudioCtxRef = useRef<AudioContext | null>(null);
   const nextAudioTimeRef = useRef<number>(0);
+  const floatingMsgTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const isMobileChatOpenRef = useRef<boolean>(false);
+  const isSidebarCollapsedRef = useRef<boolean>(false);
+  const partnerNicknameRef = useRef<string>("Stranger");
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const currentRoomIdRef = useRef<string | null>(null);
@@ -96,6 +105,18 @@ function ChatRoomContent({
   useEffect(() => {
     scrollToBottom();
   }, [messages, partnerTyping, isMobileChatOpen]);
+
+  useEffect(() => {
+    isMobileChatOpenRef.current = isMobileChatOpen;
+  }, [isMobileChatOpen]);
+
+  useEffect(() => {
+    isSidebarCollapsedRef.current = isSidebarCollapsed;
+  }, [isSidebarCollapsed]);
+
+  useEffect(() => {
+    partnerNicknameRef.current = partnerNickname;
+  }, [partnerNickname]);
 
   // Handle sound settings toggle
   const toggleSound = () => {
@@ -383,6 +404,11 @@ function ChatRoomContent({
       recvAudioCtxRef.current.close().catch(() => {});
       recvAudioCtxRef.current = null;
     }
+    if (floatingMsgTimerRef.current) {
+      clearTimeout(floatingMsgTimerRef.current);
+      floatingMsgTimerRef.current = null;
+    }
+    setFloatingMessage(null);
     nextAudioTimeRef.current = 0;
     hasNativeRemoteVideoRef.current = false;
     setHasNativeRemoteVideo(false);
@@ -798,6 +824,26 @@ function ChatRoomContent({
       } else {
         soundManager.playMessageReceived();
         setUnreadCount((prev) => prev + 1);
+
+        const isMobile = typeof window !== "undefined" && window.innerWidth < 768;
+        const isChatHidden = isMobile
+          ? !isMobileChatOpenRef.current
+          : isSidebarCollapsedRef.current;
+
+        if (isChatHidden) {
+          if (floatingMsgTimerRef.current) {
+            clearTimeout(floatingMsgTimerRef.current);
+          }
+          setFloatingMessage({
+            id: msg.id,
+            senderName: partnerNicknameRef.current || "Stranger",
+            text: msg.text,
+          });
+          floatingMsgTimerRef.current = setTimeout(() => {
+            setFloatingMessage(null);
+            floatingMsgTimerRef.current = null;
+          }, 5000);
+        }
       }
     };
 
@@ -1027,6 +1073,11 @@ function ChatRoomContent({
     } else {
       setIsSidebarCollapsed(!isSidebarCollapsed);
     }
+    if (floatingMsgTimerRef.current) {
+      clearTimeout(floatingMsgTimerRef.current);
+      floatingMsgTimerRef.current = null;
+    }
+    setFloatingMessage(null);
     setUnreadCount(0);
   };
 
@@ -1072,6 +1123,8 @@ function ChatRoomContent({
               onUnmuteRemote={handleUnmuteRemote}
               remoteFallbackFrame={remoteFallbackFrame}
               hasNativeRemoteVideo={hasNativeRemoteVideo}
+              floatingMessage={floatingMessage}
+              onOpenChatFromToast={handleToggleChat}
               renderMobileChat={() => (
                 <ChatPanel
                   messages={messages}

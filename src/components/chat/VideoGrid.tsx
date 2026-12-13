@@ -37,6 +37,8 @@ interface VideoGridProps {
   onUnmuteRemote?: () => void;
   remoteFallbackFrame?: string | null;
   hasNativeRemoteVideo?: boolean;
+  floatingMessage?: { id: string; senderName: string; text: string } | null;
+  onOpenChatFromToast?: () => void;
 }
 
 export const VideoGrid: React.FC<VideoGridProps> = ({
@@ -64,6 +66,8 @@ export const VideoGrid: React.FC<VideoGridProps> = ({
   onUnmuteRemote,
   remoteFallbackFrame = null,
   hasNativeRemoteVideo = false,
+  floatingMessage = null,
+  onOpenChatFromToast,
 }) => {
   // Zoom mode: "50_50" (default split), "stranger" (full stranger + corner user), "user" (full user + corner stranger)
   const [zoomView, setZoomView] = useState<"50_50" | "stranger" | "user">("50_50");
@@ -338,7 +342,26 @@ export const VideoGrid: React.FC<VideoGridProps> = ({
         </div>
       </div>
 
-      {/* 3. OPEN/CLOSE COLLAPSIBLE CONTROLS BAR */}
+      {/* 3. FLOATING MESSAGE TOAST (5s preview when chat is closed) */}
+      {floatingMessage && !isMobileChatOpen && (
+        <button
+          onClick={() => onOpenChatFromToast?.()}
+          className="absolute bottom-16 sm:bottom-20 left-1/2 -translate-x-1/2 z-30 max-w-[90%] sm:max-w-md px-4 py-2.5 rounded-2xl bg-dark-900/90 backdrop-blur-xl border border-cyan-500/40 shadow-2xl shadow-cyan-500/15 text-left animate-fade-in hover:border-cyan-400/70 transition-all"
+          title="Click to open chat"
+        >
+          <div className="flex items-center justify-between gap-3 mb-0.5">
+            <span className="text-[11px] font-bold text-cyan-400">
+              {floatingMessage.senderName}
+            </span>
+            <span className="text-[10px] text-slate-400">Tap to reply</span>
+          </div>
+          <p className="text-xs sm:text-sm text-white line-clamp-2 break-words">
+            {floatingMessage.text}
+          </p>
+        </button>
+      )}
+
+      {/* 4. OPEN/CLOSE COLLAPSIBLE CONTROLS BAR */}
       <ControlsBar
         isMuted={isMuted}
         toggleMute={toggleMute}
