@@ -256,7 +256,7 @@ export const VideoGrid: React.FC<VideoGridProps> = ({
           {/* User Name Badge */}
           <div className="absolute top-2 left-2 px-2.5 py-0.5 rounded-full bg-black/70 backdrop-blur-md border border-white/10 flex items-center gap-1.5 z-20">
             <span className="text-[11px] sm:text-xs font-semibold text-white">
-              {isStrangerMaximized ? "You (Corner)" : `${nicknameParam} (You)`}
+              {isStrangerMaximized ? "You (Corner)" : nicknameParam ? `${nicknameParam} (You)` : "You"}
             </span>
             {isMuted && (
               <span className="px-1.5 py-0.2 rounded bg-rose-500/80 text-[10px] text-white">

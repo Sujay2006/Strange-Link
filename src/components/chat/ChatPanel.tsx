@@ -154,7 +154,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               }`}
             >
               <span className="text-[10px] text-slate-400 mb-0.5 px-1">
-                {isMe ? `${nicknameParam} (You)` : partnerNickname} • {timeString}
+                {isMe ? (nicknameParam ? `${nicknameParam} (You)` : "You") : partnerNickname} • {timeString}
               </span>
               <div
                 className={`px-3.5 py-2 text-sm leading-relaxed rounded-2xl break-words ${

@@ -13,13 +13,13 @@ import { VideoGrid } from "@/components/chat/VideoGrid";
 import { ChatPanel } from "@/components/chat/ChatPanel";
 import { TextModeView } from "@/components/chat/TextModeView";
 
-// Public STUN servers for WebRTC NAT traversal
-const ICE_SERVERS: RTCConfiguration = {
+// Public STUN servers for WebRTC NAT traversal (augmented at runtime by /api/ice-config)
+const DEFAULT_ICE_SERVERS: RTCConfiguration = {
   iceServers: [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" },
     { urls: "stun:stun2.l.google.com:19302" },
-    { urls: "stun:stun3.l.google.com:19302" },
+    { urls: "stun:stun.cloudflare.com:3478" },
   ],
 };
 
@@ -63,7 +63,10 @@ function ChatRoomContent({
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
+  const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const iceConfigRef = useRef<RTCConfiguration>(DEFAULT_ICE_SERVERS);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const currentRoomIdRef = useRef<string | null>(null);
@@ -170,12 +173,15 @@ function ChatRoomContent({
     if (peerConnectionRef.current) {
       peerConnectionRef.current.ontrack = null;
       peerConnectionRef.current.onicecandidate = null;
+      peerConnectionRef.current.oniceconnectionstatechange = null;
       peerConnectionRef.current.close();
       peerConnectionRef.current = null;
     }
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = null;
     }
+    remoteStreamRef.current = null;
+    pendingCandidatesRef.current = [];
     currentRoomIdRef.current = null;
     currentPartnerIdRef.current = null;
   }, []);
@@ -232,7 +238,7 @@ function ChatRoomContent({
     socket.emit("next_partner", {
       mode: chatMode,
       interests: interestsParam,
-      nickname: nicknameParam,
+      nickname: nicknameParam || "Stranger",
     });
   }, [chatMode, interestsParam, nicknameParam, cleanupPeerConnection]);
 
@@ -283,7 +289,7 @@ function ChatRoomContent({
 
     cleanupPeerConnection();
 
-    const pc = new RTCPeerConnection(ICE_SERVERS);
+    const pc = new RTCPeerConnection(iceConfigRef.current);
     peerConnectionRef.current = pc;
 
     if (localStreamRef.current) {
@@ -295,10 +301,22 @@ function ChatRoomContent({
     }
 
     pc.ontrack = (event) => {
+      let stream: MediaStream;
       if (event.streams && event.streams[0]) {
-        if (remoteVideoRef.current) {
-          remoteVideoRef.current.srcObject = event.streams[0];
+        stream = event.streams[0];
+      } else {
+        if (!remoteStreamRef.current) {
+          remoteStreamRef.current = new MediaStream();
         }
+        remoteStreamRef.current.addTrack(event.track);
+        stream = remoteStreamRef.current;
+      }
+
+      if (remoteVideoRef.current) {
+        if (remoteVideoRef.current.srcObject !== stream) {
+          remoteVideoRef.current.srcObject = stream;
+        }
+        remoteVideoRef.current.play().catch(() => {});
       }
     };
 
@@ -312,6 +330,29 @@ function ChatRoomContent({
             candidate: event.candidate,
           },
         });
+      }
+    };
+
+    pc.oniceconnectionstatechange = async () => {
+      const state = pc.iceConnectionState;
+      if (state === "connected" || state === "completed") {
+        setStatusMessage("Connected with stranger");
+      } else if (state === "disconnected") {
+        setStatusMessage("Video connection unstable...");
+      } else if (state === "failed") {
+        setStatusMessage("Reconnecting video (network/firewall)...");
+        if (isInitiator && pc.signalingState === "stable") {
+          try {
+            const restartOffer = await pc.createOffer({ iceRestart: true });
+            await pc.setLocalDescription(restartOffer);
+            getSocket().emit("signal", {
+              to: partnerId,
+              signalData: { type: "offer", offer: restartOffer },
+            });
+          } catch (err) {
+            console.error("ICE restart failed:", err);
+          }
+        }
       }
     };
 
@@ -406,6 +447,19 @@ function ChatRoomContent({
       }
     };
 
+    const flushPendingCandidates = async (pc: RTCPeerConnection) => {
+      while (pendingCandidatesRef.current.length > 0) {
+        const candidate = pendingCandidatesRef.current.shift();
+        if (candidate) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(candidate));
+          } catch (err) {
+            console.error("Failed adding queued ICE candidate:", err);
+          }
+        }
+      }
+    };
+
     const onSignal = async ({ from, signalData }: { from: string; signalData: { type: string; offer?: RTCSessionDescriptionInit; answer?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit } }) => {
       const pc = peerConnectionRef.current;
       if (!pc) return;
@@ -413,6 +467,8 @@ function ChatRoomContent({
       try {
         if (signalData.type === "offer" && signalData.offer) {
           await pc.setRemoteDescription(new RTCSessionDescription(signalData.offer));
+          await flushPendingCandidates(pc);
+
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
 
@@ -425,8 +481,13 @@ function ChatRoomContent({
           });
         } else if (signalData.type === "answer" && signalData.answer) {
           await pc.setRemoteDescription(new RTCSessionDescription(signalData.answer));
+          await flushPendingCandidates(pc);
         } else if (signalData.type === "candidate" && signalData.candidate) {
-          await pc.addIceCandidate(new RTCIceCandidate(signalData.candidate));
+          if (!pc.remoteDescription) {
+            pendingCandidatesRef.current.push(signalData.candidate);
+          } else {
+            await pc.addIceCandidate(new RTCIceCandidate(signalData.candidate));
+          }
         }
       } catch (err) {
         console.error("WebRTC signaling error:", err);
@@ -496,7 +557,24 @@ function ChatRoomContent({
 
     isRoomActiveRef.current = true;
 
-    initLocalMediaRef.current().then(() => {
+    const loadIceConfig = async () => {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 2000);
+        const res = await fetch("/api/ice-config", { signal: controller.signal });
+        clearTimeout(timeoutId);
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data?.iceServers) && data.iceServers.length > 0) {
+            iceConfigRef.current = { iceServers: data.iceServers };
+          }
+        }
+      } catch {
+        // Fallback to DEFAULT_ICE_SERVERS
+      }
+    };
+
+    Promise.all([loadIceConfig(), initLocalMediaRef.current()]).then(() => {
       if (isRoomActiveRef.current) {
         startMatchmakingRef.current();
       }
@@ -728,7 +806,7 @@ function ChatRoomLoader() {
 
   const modeParam: "video" | "text" =
     searchParams.get("mode") === "text" ? "text" : "video";
-  const nicknameParam = searchParams.get("nickname") || "You";
+  const nicknameParam = searchParams.get("nickname")?.trim() || "";
   const rawInterests = searchParams.get("interests") || "";
   const interestsParam = useMemo(() => {
     return rawInterests

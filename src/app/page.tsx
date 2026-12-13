@@ -175,7 +175,7 @@ export default function LandingPage() {
             <label className="block font-display font-bold text-sm sm:text-base text-white mb-2">
               3. Display Nickname{" "}
               <span className="text-xs font-normal text-slate-400">
-                (Optional - Defaults to "You")
+                (Optional - Defaults to &quot;Stranger&quot;)
               </span>
             </label>
             <input

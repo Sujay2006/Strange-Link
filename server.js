@@ -11,9 +11,50 @@ const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
 
 app.prepare().then(() => {
+  function buildIceServers() {
+    const iceServers = [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun1.l.google.com:19302" },
+      { urls: "stun:stun2.l.google.com:19302" },
+      { urls: "stun:stun.cloudflare.com:3478" }
+    ];
+
+    const rawTurnUrls = process.env.TURN_URLS || process.env.TURN_URL || "";
+    const turnUrls = rawTurnUrls
+      .split(",")
+      .map((u) => u.trim())
+      .filter(Boolean);
+
+    if (turnUrls.length > 0) {
+      iceServers.push({
+        urls: turnUrls.length === 1 ? turnUrls[0] : turnUrls,
+        ...(process.env.TURN_USERNAME ? { username: process.env.TURN_USERNAME } : {}),
+        ...(process.env.TURN_CREDENTIAL ? { credential: process.env.TURN_CREDENTIAL } : {})
+      });
+    }
+
+    return iceServers;
+  }
+
+  function sanitizeNickname(name) {
+    if (typeof name !== "string") return "Stranger";
+    const trimmed = name.trim();
+    if (!trimmed || trimmed.toLowerCase() === "you") return "Stranger";
+    return trimmed.slice(0, 20);
+  }
+
   const server = createServer(async (req, res) => {
     try {
       const parsedUrl = parse(req.url, true);
+
+      if (parsedUrl.pathname === "/api/ice-config") {
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/json");
+        res.setHeader("Cache-Control", "no-store");
+        res.end(JSON.stringify({ iceServers: buildIceServers() }));
+        return;
+      }
+
       await handle(req, res, parsedUrl);
     } catch (err) {
       console.error("Error occurred handling", req.url, err);
@@ -67,15 +108,6 @@ app.prepare().then(() => {
         break; // prioritize shared interest match
       } else if (!bestMatch) {
         bestMatch = candidate;
-      }
-    }
-
-    // If no same-mode match found, match with ANY waiting user (using text mode as common denominator)
-    if (!bestMatch) {
-      for (const [candidateId, candidate] of waitingUsers.entries()) {
-        if (candidateId === socketId) continue;
-        bestMatch = candidate;
-        break;
       }
     }
 
@@ -153,7 +185,7 @@ app.prepare().then(() => {
     broadcastOnlineCount();
 
     // Join Matchmaking Queue
-    socket.on("join_queue", ({ mode = "text", interests = [], nickname = "You" }) => {
+    socket.on("join_queue", ({ mode = "text", interests = [], nickname = "Stranger" }) => {
       handleLeaveRoom(socket, true);
 
       waitingUsers.set(socket.id, {
@@ -161,7 +193,7 @@ app.prepare().then(() => {
         socket,
         mode,
         interests: Array.isArray(interests) ? interests : [],
-        nickname,
+        nickname: sanitizeNickname(nickname),
         joinedAt: Date.now()
       });
 
@@ -174,7 +206,7 @@ app.prepare().then(() => {
     });
 
     // Skip / Next Stranger
-    socket.on("next_partner", ({ mode = "text", interests = [], nickname = "You" }) => {
+    socket.on("next_partner", ({ mode = "text", interests = [], nickname = "Stranger" }) => {
       handleLeaveRoom(socket, true);
 
       waitingUsers.set(socket.id, {
@@ -182,7 +214,7 @@ app.prepare().then(() => {
         socket,
         mode,
         interests: Array.isArray(interests) ? interests : [],
-        nickname,
+        nickname: sanitizeNickname(nickname),
         joinedAt: Date.now()
       });
 
