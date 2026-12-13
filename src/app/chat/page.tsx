@@ -72,9 +72,15 @@ function ChatRoomContent({
   const wasSocketDisconnectedRef = useRef<boolean>(false);
   const hasNativeRemoteVideoRef = useRef<boolean>(false);
   const isFakeSkipRef = useRef<boolean>(false);
+  const isMutedRef = useRef<boolean>(false);
   const relaySendIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const fallbackCheckTimerRef = useRef<NodeJS.Timeout | null>(null);
   const relayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sendAudioCtxRef = useRef<AudioContext | null>(null);
+  const sendAudioSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const sendAudioProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const recvAudioCtxRef = useRef<AudioContext | null>(null);
+  const nextAudioTimeRef = useRef<number>(0);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const currentRoomIdRef = useRef<string | null>(null);
@@ -201,9 +207,13 @@ function ChatRoomContent({
 
   const handleUnmuteRemote = useCallback(() => {
     const videoEl = remoteVideoRef.current;
-    if (!videoEl) return;
-    videoEl.muted = false;
-    videoEl.play().catch(() => {});
+    if (videoEl) {
+      videoEl.muted = false;
+      videoEl.play().catch(() => {});
+    }
+    if (recvAudioCtxRef.current && recvAudioCtxRef.current.state === "suspended") {
+      recvAudioCtxRef.current.resume().catch(() => {});
+    }
     setIsRemoteAudioBlocked(false);
   }, []);
 
@@ -239,6 +249,19 @@ function ChatRoomContent({
     if (relaySendIntervalRef.current) {
       clearInterval(relaySendIntervalRef.current);
       relaySendIntervalRef.current = null;
+    }
+    if (sendAudioProcessorRef.current) {
+      sendAudioProcessorRef.current.onaudioprocess = null;
+      sendAudioProcessorRef.current.disconnect();
+      sendAudioProcessorRef.current = null;
+    }
+    if (sendAudioSourceRef.current) {
+      sendAudioSourceRef.current.disconnect();
+      sendAudioSourceRef.current = null;
+    }
+    if (sendAudioCtxRef.current) {
+      sendAudioCtxRef.current.close().catch(() => {});
+      sendAudioCtxRef.current = null;
     }
   }, []);
 
@@ -277,6 +300,61 @@ function ChatRoomContent({
     // Send first frame immediately, then stream at ~8 FPS
     sendFrame();
     relaySendIntervalRef.current = setInterval(sendFrame, 125);
+
+    // Start PCM 16-bit audio relay if microphone track is available
+    const stream = localStreamRef.current;
+    if (stream && stream.getAudioTracks().length > 0 && typeof window !== "undefined") {
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          if (ctx.state === "suspended") {
+            ctx.resume().catch(() => {});
+          }
+          sendAudioCtxRef.current = ctx;
+
+          const audioOnlyStream = new MediaStream(stream.getAudioTracks());
+          const source = ctx.createMediaStreamSource(audioOnlyStream);
+          const processor = ctx.createScriptProcessor(2048, 1, 1);
+          const silentGain = ctx.createGain();
+          silentGain.gain.value = 0;
+
+          sendAudioSourceRef.current = source;
+          sendAudioProcessorRef.current = processor;
+
+          const targetRate = 16000;
+          processor.onaudioprocess = (e) => {
+            if (!isRoomActiveRef.current || isMutedRef.current || isFakeSkipRef.current) return;
+            if (currentPartnerIdRef.current !== partnerId) return;
+
+            const input = e.inputBuffer.getChannelData(0);
+            const ratio = ctx.sampleRate / targetRate;
+            const outLength = Math.max(1, Math.floor(input.length / ratio));
+            const int16 = new Int16Array(outLength);
+
+            for (let i = 0; i < outLength; i++) {
+              const sample = input[Math.min(input.length - 1, Math.floor(i * ratio))];
+              const clamped = Math.max(-1, Math.min(1, sample));
+              int16[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+            }
+
+            getSocket().emit("audio_chunk", {
+              to: partnerId,
+              sampleRate: targetRate,
+              pcm: int16.buffer,
+            });
+          };
+
+          source.connect(processor);
+          processor.connect(silentGain);
+          silentGain.connect(ctx.destination);
+        }
+      } catch (err) {
+        console.error("Failed starting Socket.IO audio relay:", err);
+      }
+    }
   }, [chatMode, stopVideoRelaySender]);
 
   // Clean up peer connection
@@ -301,6 +379,11 @@ function ChatRoomContent({
       remoteVideoRef.current.srcObject = null;
       remoteVideoRef.current.muted = false;
     }
+    if (recvAudioCtxRef.current) {
+      recvAudioCtxRef.current.close().catch(() => {});
+      recvAudioCtxRef.current = null;
+    }
+    nextAudioTimeRef.current = 0;
     hasNativeRemoteVideoRef.current = false;
     setHasNativeRemoteVideo(false);
     setRemoteFallbackFrame(null);
@@ -407,6 +490,7 @@ function ChatRoomContent({
       if (audioTracks.length > 0) {
         const nextState = !isMuted;
         audioTracks[0].enabled = !nextState;
+        isMutedRef.current = nextState;
         setIsMuted(nextState);
       }
     }
@@ -784,6 +868,67 @@ function ChatRoomContent({
       }
     };
 
+    const onAudioChunk = ({
+      from,
+      sampleRate,
+      pcm,
+    }: {
+      from: string;
+      sampleRate?: number;
+      pcm: ArrayBuffer | Uint8Array;
+    }) => {
+      if (currentPartnerIdRef.current !== from) return;
+      if (hasNativeRemoteVideoRef.current || !pcm) return;
+
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+
+        if (!recvAudioCtxRef.current) {
+          recvAudioCtxRef.current = new AudioCtx();
+          nextAudioTimeRef.current = recvAudioCtxRef.current.currentTime;
+        }
+        const ctx = recvAudioCtxRef.current;
+
+        if (ctx.state === "suspended") {
+          ctx.resume().catch(() => {
+            setIsRemoteAudioBlocked(true);
+          });
+          if (ctx.state === "suspended") {
+            setIsRemoteAudioBlocked(true);
+          }
+        }
+
+        const int16 =
+          pcm instanceof ArrayBuffer
+            ? new Int16Array(pcm)
+            : new Int16Array(pcm.buffer, pcm.byteOffset, Math.floor(pcm.byteLength / 2));
+        if (int16.length === 0) return;
+
+        const rate = typeof sampleRate === "number" && sampleRate > 0 ? sampleRate : 16000;
+        const audioBuffer = ctx.createBuffer(1, int16.length, rate);
+        const channel = audioBuffer.getChannelData(0);
+        for (let i = 0; i < int16.length; i++) {
+          channel[i] = int16[i] / 32768;
+        }
+
+        const source = ctx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(ctx.destination);
+
+        const now = ctx.currentTime;
+        if (nextAudioTimeRef.current < now || nextAudioTimeRef.current - now > 0.5) {
+          nextAudioTimeRef.current = now + 0.04;
+        }
+        source.start(nextAudioTimeRef.current);
+        nextAudioTimeRef.current += audioBuffer.duration;
+      } catch {
+        // Ignore malformed audio chunks
+      }
+    };
+
     socket.on("disconnect", onSocketDisconnect);
     socket.on("connect", onSocketConnect);
     socket.on("online_count", onOnlineCount);
@@ -793,6 +938,7 @@ function ChatRoomContent({
     socket.on("partner_needs_video_relay", onPartnerNeedsVideoRelay);
     socket.on("partner_stop_video_relay", onPartnerStopVideoRelay);
     socket.on("video_frame", onVideoFrame);
+    socket.on("audio_chunk", onAudioChunk);
     socket.on("chat_message", onChatMessage);
     socket.on("partner_typing", onPartnerTyping);
     socket.on("partner_fake_skip", onPartnerFakeSkip);
@@ -818,6 +964,7 @@ function ChatRoomContent({
       socket.off("partner_needs_video_relay", onPartnerNeedsVideoRelay);
       socket.off("partner_stop_video_relay", onPartnerStopVideoRelay);
       socket.off("video_frame", onVideoFrame);
+      socket.off("audio_chunk", onAudioChunk);
       socket.off("chat_message", onChatMessage);
       socket.off("partner_typing", onPartnerTyping);
       socket.off("partner_fake_skip", onPartnerFakeSkip);
@@ -832,6 +979,7 @@ function ChatRoomContent({
       }
       isMediaInitializedRef.current = false;
       isFakeSkipRef.current = false;
+      isMutedRef.current = false;
       setIsLocalStreamReady(false);
       setIsMobileChatOpen(false);
       setIsSidebarCollapsed(false);

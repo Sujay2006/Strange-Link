@@ -302,6 +302,17 @@ app.prepare().then(() => {
       }
     });
 
+    socket.on("audio_chunk", ({ to, sampleRate, pcm }) => {
+      const roomInfo = userRooms.get(socket.id);
+      if (!roomInfo || roomInfo.partnerId !== to) return;
+      const byteLen = pcm && (pcm.byteLength || pcm.length || 0);
+      if (!byteLen || byteLen > 32768) return;
+      const targetSocket = io.sockets.sockets.get(to);
+      if (targetSocket && targetSocket.connected) {
+        targetSocket.emit("audio_chunk", { from: socket.id, sampleRate, pcm });
+      }
+    });
+
     // Chat Message
     socket.on("send_message", ({ text }) => {
       const roomInfo = userRooms.get(socket.id);
